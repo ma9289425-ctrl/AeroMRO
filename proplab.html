@@ -284,7 +284,7 @@
               <button class="pl-btn danger" id="resetTest" type="button">Reset Current Test</button>
             </div>
 
-            <div class="pl-note"><strong>Engineering note:</strong> RCbenchmark raw exports may use a negative thrust sign convention. PropLab preserves the source interpretation and displays static thrust as a positive magnitude for comparison. If thrust is supplied in kgf, PropLab converts it to newtons using 1 kgf = 9.80665 N. Electrical power is read from the file when valid; otherwise it is calculated as V × I.</div>
+            <div class="pl-note"><strong>Engineering note:</strong> RCbenchmark raw exports may use a negative thrust sign convention. PropLab preserves the source interpretation and displays static thrust as a positive magnitude for comparison. If thrust is supplied in kgf, PropLab converts it to newtons using 1 kgf = 9.80665 N. Electrical input power is calculated from measured V × I when both channels exist. Imported power is preserved separately for comparison. Original signed measurements and stationary rows are retained; only eligible points enter performance plots.</div>
           </div>
         </section>
 
@@ -442,6 +442,7 @@
 
   const el = id => document.getElementById(id);
   const num = value => {
+    if (value === null || value === undefined || String(value).trim() === '') return null;
     const n = Number(value);
     return Number.isFinite(n) ? n : null;
   };
@@ -542,34 +543,39 @@
     const thrustHeader = headers[idx.thrust] || '';
     const thrustIsKgf = /kgf/i.test(thrustHeader);
     const rows = [];
-    let skipped = 0;
+    let incomplete = 0;
+    let powerMismatches = 0;
+    let nonPositiveRpm = 0;
+    let negativeCurrent = 0;
+    const POWER_TOLERANCE = 0.05;
 
     for (let r = headerRow + 1; r < matrix.length; r++) {
       const source = matrix[r] || [];
+      if (!source.some(v => v !== null && v !== undefined && String(v).trim() !== '')) continue;
       const rpm = num(source[rpmIndex]);
       const rawThrust = num(source[idx.thrust]);
-      if (rpm === null || rawThrust === null || rpm <= 0) { skipped++; continue; }
-
       const voltage = idx.voltage >= 0 ? num(source[idx.voltage]) : null;
       const current = idx.current >= 0 ? num(source[idx.current]) : null;
       const importedPower = idx.power >= 0 ? num(source[idx.power]) : null;
-      const electricalPower = importedPower !== null && importedPower > 0
-        ? Math.abs(importedPower)
-        : (voltage !== null && current !== null ? Math.abs(voltage * current) : null);
+      const calculatedPower = voltage !== null && current !== null ? voltage * current : null;
+      const electricalPower = calculatedPower !== null ? calculatedPower : importedPower;
       const torque = idx.torque >= 0 ? num(source[idx.torque]) : null;
-      const thrustN = Math.abs(rawThrust) * (thrustIsKgf ? KGF_TO_N : 1);
-
+      const thrustN = rawThrust === null ? null : Math.abs(rawThrust) * (thrustIsKgf ? KGF_TO_N : 1);
+      const powerDifference = calculatedPower !== null && importedPower !== null ? importedPower - calculatedPower : null;
+      const mismatch = powerDifference !== null && Math.abs(powerDifference) > Math.max(1, POWER_TOLERANCE * Math.max(Math.abs(calculatedPower), Math.abs(importedPower)));
+      const qualityFlags = [];
+      if (rpm === null || rawThrust === null) { qualityFlags.push('Missing RPM or thrust'); incomplete++; }
+      if (rpm !== null && rpm <= 0) { qualityFlags.push('Stationary/non-positive RPM'); nonPositiveRpm++; }
+      if (current !== null && current < 0) { qualityFlags.push('Negative current'); negativeCurrent++; }
+      if (mismatch) { qualityFlags.push('Imported power differs from V x I'); powerMismatches++; }
+      if (voltage !== null && voltage < 0) qualityFlags.push('Negative voltage');
       rows.push({
         sourceRow: r + 1,
-        rpm: Math.abs(rpm),
-        thrustN,
-        rawThrust,
-        rawThrustUnit: thrustIsKgf ? 'kgf' : 'N',
-        voltage: voltage !== null ? Math.abs(voltage) : null,
-        current: current !== null ? Math.abs(current) : null,
-        electricalPower,
-        torque: torque !== null ? Math.abs(torque) : null,
-        thrustPerWatt: electricalPower && electricalPower > 0 ? thrustN / electricalPower : null
+        rpm, rawRpm: rpm,
+        thrustN, rawThrust, rawThrustUnit: thrustIsKgf ? 'kgf' : 'N',
+        voltage, current, electricalPower, importedPower, calculatedPower,
+        powerDifference, torque, qualityFlags,
+        thrustPerWatt: thrustN !== null && electricalPower !== null && electricalPower > 0 ? thrustN / electricalPower : null
       });
     }
 
@@ -593,7 +599,9 @@
       mappings,
       notes: [
         thrustIsKgf ? 'Thrust converted from kgf to N.' : 'Thrust read in N.',
-        skipped ? `${skipped} non-numeric/zero-RPM rows skipped.` : 'No rows skipped.'
+        `${rows.length} nonblank source rows preserved, including ${nonPositiveRpm} stationary/non-positive RPM rows.`,
+        `${incomplete} rows missing RPM/thrust; ${negativeCurrent} negative-current rows; ${powerMismatches} imported-power mismatches.`,
+        meta.diameter ? `Sheet-reported diameter ${meta.diameter} in is unverified: confirm propeller identity before comparison.` : 'Propeller diameter not verified by import.'
       ]
     };
 
@@ -619,14 +627,14 @@
 
     const rows = standardiseCandidate(candidate, file.name);
     if (!rows.length) {
-      setStatus('statusRows', 'bad', 'No usable measurement rows', 'The detected sheet did not contain positive RPM with numeric thrust values.');
+      setStatus('statusRows', 'bad', 'No measurement rows found', 'The detected sheet contains no nonblank data rows.');
       return;
     }
 
     currentRows = rows;
     setStatus('statusLibrary', 'ok', 'Source file loaded', file.name);
     setStatus('statusMapping', 'ok', 'Fields detected', `${currentSource.mappings.rpm} + ${currentSource.mappings.thrust}`);
-    setStatus('statusRows', 'ok', 'Measurements ready', `${rows.length} valid points standardised for analysis.`);
+    setStatus('statusRows', 'warn', 'Source rows preserved', `${rows.length} records imported; ${currentSource.notes.slice(1).join(' ')} Review source metadata before comparing propellers.`);
     renderAnalysis();
   }
 
@@ -642,7 +650,8 @@
       alert('Manual entry requires a positive RPM and numeric thrust in newtons.');
       return;
     }
-    if (electricalPower === null && voltage !== null && current !== null) electricalPower = Math.abs(voltage * current);
+    const importedPower = electricalPower;
+    if (voltage !== null && current !== null) electricalPower = voltage * current;
 
     currentRows.push({
       sourceRow: `M${currentRows.length + 1}`,
@@ -650,11 +659,9 @@
       thrustN: Math.abs(thrustN),
       rawThrust: thrustN,
       rawThrustUnit: 'N',
-      voltage: voltage !== null ? Math.abs(voltage) : null,
-      current: current !== null ? Math.abs(current) : null,
-      electricalPower: electricalPower !== null ? Math.abs(electricalPower) : null,
-      torque: torque !== null ? Math.abs(torque) : null,
-      thrustPerWatt: electricalPower && electricalPower > 0 ? Math.abs(thrustN) / Math.abs(electricalPower) : null
+      voltage, current, importedPower, calculatedPower: voltage !== null && current !== null ? voltage * current : null,
+      electricalPower, torque, qualityFlags: current !== null && current < 0 ? ['Negative current'] : [],
+      thrustPerWatt: electricalPower && electricalPower > 0 ? Math.abs(thrustN) / electricalPower : null
     });
 
     if (!currentSource.file) {
@@ -671,7 +678,7 @@
   }
 
   function classifyAnalysisRows(rows) {
-    const finiteRpm = rows.map(r => r.rpm).filter(Number.isFinite);
+    const finiteRpm = rows.map(r => r.rpm).filter(v => Number.isFinite(v) && v > 0);
     const finitePower = rows.map(r => r.electricalPower).filter(v => Number.isFinite(v) && v >= 0);
     const finiteCurrent = rows.map(r => r.current).filter(v => Number.isFinite(v) && v >= 0);
     const maxRpm = finiteRpm.length ? Math.max(...finiteRpm) : 0;
@@ -681,11 +688,18 @@
     return rows.map((row, i) => {
       let excluded = false;
       let reason = '';
+      if (!Number.isFinite(row.rpm) || row.rpm <= 0 || !Number.isFinite(row.thrustN)) {
+        excluded = true; reason = 'Missing or non-positive RPM / missing thrust';
+      } else if (row.qualityFlags?.some(f => f === 'Negative current' || f === 'Negative voltage')) {
+        excluded = true; reason = 'Electrical sign anomaly - review source';
+      } else if (!Number.isFinite(row.electricalPower) || row.electricalPower <= 0) {
+        excluded = true; reason = 'Missing or non-positive electrical input power';
+      }
       const highRpm = maxRpm > 0 && row.rpm >= 0.80 * maxRpm;
       const veryLowPower = Number.isFinite(row.electricalPower) && maxPower > 0 && row.electricalPower <= Math.max(2, 0.15 * maxPower);
       const veryLowCurrent = Number.isFinite(row.current) && maxCurrent > 0 && row.current <= Math.max(0.10, 0.15 * maxCurrent);
 
-      if (highRpm && (veryLowPower || veryLowCurrent)) {
+      if (!excluded && highRpm && (veryLowPower || veryLowCurrent)) {
         excluded = true;
         reason = 'High RPM with collapsed power/current (shutdown/transient candidate)';
       }
@@ -708,7 +722,7 @@
   function getAnalysisState() {
     const classified = classifyAnalysisRows(currentRows);
     const filterOn = el('filterTransients') ? el('filterTransients').checked : true;
-    const analysisRows = filterOn ? classified.filter(r => !r._excluded) : classified;
+    const analysisRows = filterOn ? classified.filter(r => !r._excluded) : classified.filter(r => Number.isFinite(r.rpm) && r.rpm > 0 && Number.isFinite(r.thrustN) && Number.isFinite(r.electricalPower) && r.electricalPower > 0 && !r.qualityFlags?.some(f => f === 'Negative current' || f === 'Negative voltage'));
     const excludedCount = classified.filter(r => r._excluded).length;
     return { classified, analysisRows, excludedCount, filterOn };
   }
@@ -728,14 +742,14 @@
     const state = getAnalysisState();
     const rows = sortedRows(state.classified);
     const analysisRows = sortedRows(state.analysisRows);
-    const metricRows = analysisRows.length ? analysisRows : rows;
-    const maxRpm = Math.max(...metricRows.map(r => r.rpm));
-    const maxThrust = Math.max(...metricRows.map(r => r.thrustN));
+    const metricRows = analysisRows.length ? analysisRows : rows.filter(r => Number.isFinite(r.rpm) && Number.isFinite(r.thrustN));
+    const maxRpm = metricRows.length ? Math.max(...metricRows.map(r => r.rpm)) : NaN;
+    const maxThrust = metricRows.length ? Math.max(...metricRows.map(r => r.thrustN)) : NaN;
     const powers = metricRows.map(r => r.electricalPower).filter(Number.isFinite);
     const maxPower = powers.length ? Math.max(...powers) : NaN;
 
     el('metricRows').textContent = rows.length;
-    el('metricRpm').textContent = Math.round(maxRpm).toLocaleString();
+    el('metricRpm').textContent = Number.isFinite(maxRpm) ? Math.round(maxRpm).toLocaleString() : '—';
     el('metricThrust').textContent = round(maxThrust, 2);
     el('metricPower').textContent = Number.isFinite(maxPower) ? round(maxPower, 1) : '—';
     el('sourceFile').textContent = currentSource.file || 'Manual entry';
@@ -745,7 +759,7 @@
     el('analysisPoints').textContent = `${analysisRows.length} / ${rows.length}`;
     el('filterInfo').textContent = state.filterOn
       ? `${state.excludedCount} transient candidate${state.excludedCount === 1 ? '' : 's'} excluded from charts`
-      : `Filter off — all ${rows.length} points used`;
+      : `Transient filter off; ${analysisRows.length} eligible points used (invalid/stationary points remain excluded)`;
 
     setStatus(
       'statusQuality',
@@ -753,18 +767,18 @@
       state.filterOn ? 'Transient-aware analysis' : 'Raw analysis mode',
       state.filterOn
         ? `${state.excludedCount} obvious shutdown/transient candidate${state.excludedCount === 1 ? '' : 's'} excluded from charts; raw rows retained.`
-        : 'All imported rows are currently included in the charts.'
+        : 'Only valid positive-RPM and positive-power rows enter charts; transient candidates are included.'
     );
 
     const tbody = el('dataTableBody');
     tbody.innerHTML = '';
-    rows.slice(0, 140).forEach((r, i) => {
+    [...analysisRows.slice(0, 105), ...rows.filter(r => r._excluded).slice(0, 35)].forEach((r, i) => {
       const tr = document.createElement('tr');
       if (r._excluded && state.filterOn) tr.className = 'pl-excluded';
       const useLabel = r._excluded
         ? `<span class="pl-use-tag drop" title="${escapeHtml(r._excludeReason)}">EXCLUDE</span>`
         : '<span class="pl-use-tag keep">ANALYSIS</span>';
-      tr.innerHTML = `<td>${i+1}</td><td>${Math.round(r.rpm)}</td><td>${round(r.thrustN,3)}</td><td>${round(r.voltage,3)}</td><td>${round(r.current,3)}</td><td>${round(r.electricalPower,2)}</td><td>${round(r.torque,4)}</td><td>${round(r.thrustPerWatt,4)}</td><td>${useLabel}</td>`;
+      tr.innerHTML = `<td>${escapeHtml(String(r.sourceRow))}</td><td>${Number.isFinite(r.rpm) ? Math.round(r.rpm) : '—'}</td><td>${round(r.thrustN,3)}</td><td>${round(r.voltage,3)}</td><td>${round(r.current,3)}</td><td>${round(r.electricalPower,2)}</td><td>${round(r.torque,4)}</td><td>${round(r.thrustPerWatt,4)}</td><td>${useLabel}</td>`;
       tbody.appendChild(tr);
     });
 
@@ -1035,6 +1049,7 @@
     if (reasons.length) return { test, stats, status: reasons.some(r => r.includes('not recorded')) ? 'incomplete' : 'fail', reasons, point:null };
 
     const candidates = stats.rows.filter(r => {
+      if (!Number.isFinite(r.electricalPower) || r.electricalPower <= 0) return false;
       if (!(r.thrustN >= req.minThrust)) return false;
       if (req.maxCurrent !== null && (!Number.isFinite(r.current) || r.current > req.maxCurrent)) return false;
       if (req.maxPower !== null && (!Number.isFinite(r.electricalPower) || r.electricalPower > req.maxPower)) return false;
@@ -1122,12 +1137,12 @@
 
   function exportCleanCsv() {
     if (!currentRows.length) return;
-    const headers = ['Test ID','Propeller ID','Diameter in','Pitch in','Source Row','RPM','Thrust N','Voltage V','Current A','Electrical Power W','Torque Nm','Thrust per Watt N/W','Analysis Use','Exclusion Reason'];
+    const headers = ['Test ID','Propeller ID','Diameter in','Pitch in','Source Row','RPM','Raw Thrust','Raw Thrust Unit','Thrust Magnitude N','Voltage Signed V','Current Signed A','Calculated VxI W','Imported Power W','Selected Electrical Power W','Torque Signed Nm','Thrust per Watt N/W','Quality Flags','Analysis Use','Exclusion Reason'];
     const meta = [el('testId').value, el('propId').value, el('diameter').value, el('pitch').value];
     const lines = [headers.join(',')];
     const classified = classifyAnalysisRows(currentRows);
     sortedRows(classified).forEach(r => {
-      const row = [...meta, r.sourceRow, r.rpm, r.thrustN, r.voltage ?? '', r.current ?? '', r.electricalPower ?? '', r.torque ?? '', r.thrustPerWatt ?? '', r._excluded ? 'Exclude transient candidate' : 'Analysis', r._excludeReason || ''];
+      const row = [...meta, r.sourceRow, r.rpm ?? '', r.rawThrust ?? '', r.rawThrustUnit ?? '', r.thrustN ?? '', r.voltage ?? '', r.current ?? '', r.calculatedPower ?? '', r.importedPower ?? '', r.electricalPower ?? '', r.torque ?? '', r.thrustPerWatt ?? '', (r.qualityFlags || []).join('; '), r._excluded ? 'Excluded from analysis' : 'Analysis', r._excludeReason || ''];
       lines.push(row.map(csvEscape).join(','));
     });
     const blob = new Blob([lines.join('\n')], {type:'text/csv;charset=utf-8'});
