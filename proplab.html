@@ -297,7 +297,7 @@
             <div class="pl-empty" id="emptyAnalysis"><strong>No test data loaded</strong>Import an RCbenchmark Excel/CSV file or add manual measurements.</div>
             <div id="analysisContent" style="display:none;">
               <div class="pl-metrics">
-                <div class="pl-metric"><span>Valid Points</span><strong id="metricRows">0</strong><small>measurements</small></div>
+                <div class="pl-metric"><span>Imported Records</span><strong id="metricRows">0</strong><small>raw rows retained</small></div>
                 <div class="pl-metric"><span>Max RPM</span><strong id="metricRpm">0</strong><small>rpm</small></div>
                 <div class="pl-metric"><span>Max Thrust</span><strong id="metricThrust">0</strong><small>N</small></div>
                 <div class="pl-metric"><span>Max Elec. Power</span><strong id="metricPower">0</strong><small>W</small></div>
@@ -309,7 +309,8 @@
                 <div class="pl-info-box"><span>RPM Mapping</span><strong id="mapRpm">—</strong></div>
                 <div class="pl-info-box"><span>Thrust Mapping</span><strong id="mapThrust">—</strong></div>
                 <div class="pl-info-box"><span>Analysis Points</span><strong id="analysisPoints">—</strong></div>
-                <div class="pl-info-box"><span>Transient Handling</span><strong id="filterInfo">—</strong></div>
+                <div class="pl-info-box"><span>Screening Summary</span><strong id="filterInfo">—</strong></div>
+                <div class="pl-info-box"><span>Metadata Review</span><strong id="metadataReview">—</strong></div>
               </div>
 
               <div class="pl-analysis-controls">
@@ -597,6 +598,7 @@
       file: fileName,
       sheet: candidate.sheetName,
       mappings,
+      reportedDiameter: meta.diameter || null,
       notes: [
         thrustIsKgf ? 'Thrust converted from kgf to N.' : 'Thrust read in N.',
         `${rows.length} nonblank source rows preserved, including ${nonPositiveRpm} stationary/non-positive RPM rows.`,
@@ -724,7 +726,10 @@
     const filterOn = el('filterTransients') ? el('filterTransients').checked : true;
     const analysisRows = filterOn ? classified.filter(r => !r._excluded) : classified.filter(r => Number.isFinite(r.rpm) && r.rpm > 0 && Number.isFinite(r.thrustN) && Number.isFinite(r.electricalPower) && r.electricalPower > 0 && !r.qualityFlags?.some(f => f === 'Negative current' || f === 'Negative voltage'));
     const excludedCount = classified.filter(r => r._excluded).length;
-    return { classified, analysisRows, excludedCount, filterOn };
+    const stationaryCount = classified.filter(r => !Number.isFinite(r.rpm) || r.rpm <= 0).length;
+    const anomalyCount = classified.filter(r => r.qualityFlags?.some(f => f === 'Negative current' || f === 'Negative voltage')).length;
+    const transientCount = classified.filter(r => r._excluded && /collapse|shutdown\/transient/.test(r._excludeReason || '')).length;
+    return { classified, analysisRows, excludedCount, stationaryCount, anomalyCount, transientCount, filterOn };
   }
 
   function renderAnalysis() {
@@ -758,8 +763,14 @@
     el('mapThrust').textContent = currentSource.mappings.thrust || '—';
     el('analysisPoints').textContent = `${analysisRows.length} / ${rows.length}`;
     el('filterInfo').textContent = state.filterOn
-      ? `${state.excludedCount} transient candidate${state.excludedCount === 1 ? '' : 's'} excluded from charts`
-      : `Transient filter off; ${analysisRows.length} eligible points used (invalid/stationary points remain excluded)`;
+      ? `${state.excludedCount} not plotted: ${state.stationaryCount} zero/invalid RPM, ${state.anomalyCount} sign-flagged, ${state.transientCount} possible shutdown transients (categories may overlap)`
+      : `Filter off: ${analysisRows.length} eligible points plotted; stationary and invalid readings still excluded`;
+    const enteredDiameter = num(el('diameter').value);
+    const sheetDiameter = num(currentSource.reportedDiameter);
+    const conflictingDiameter = enteredDiameter !== null && sheetDiameter !== null && Math.abs(enteredDiameter - sheetDiameter) > 0.05;
+    el('metadataReview').textContent = conflictingDiameter
+      ? `CONFLICT: entered ${enteredDiameter} in vs sheet ${sheetDiameter} in; verify before saving`
+      : sheetDiameter !== null ? `Sheet states ${sheetDiameter} in; independently verify blade identity` : 'No verified propeller identity in source log; confirm before comparison';
 
     setStatus(
       'statusQuality',
@@ -1039,6 +1050,10 @@
     const stats = savedTestStats(test);
     const diameter = num(test.diameter);
     const reasons = [];
+    const recordedDiameter = num(test.source?.reportedDiameter);
+    if (recordedDiameter !== null && diameter !== null && Math.abs(recordedDiameter - diameter) > 0.05) {
+      reasons.push(`metadata conflict: saved diameter ${diameter} in vs workbook ${recordedDiameter} in; verify identity`);
+    }
 
     if (req.maxDiameter !== null) {
       if (diameter === null) reasons.push('diameter not recorded');
@@ -1046,12 +1061,12 @@
     }
 
     if (!stats.rows.length) reasons.push('no usable analysis rows');
-    if (reasons.length) return { test, stats, status: reasons.some(r => r.includes('not recorded')) ? 'incomplete' : 'fail', reasons, point:null };
+    if (reasons.length) return { test, stats, status: reasons.some(r => r.includes('not recorded') || r.includes('metadata conflict')) ? 'incomplete' : 'fail', reasons, point:null };
 
     const candidates = stats.rows.filter(r => {
       if (!Number.isFinite(r.electricalPower) || r.electricalPower <= 0) return false;
       if (!(r.thrustN >= req.minThrust)) return false;
-      if (req.maxCurrent !== null && (!Number.isFinite(r.current) || r.current > req.maxCurrent)) return false;
+      if (req.maxCurrent !== null && (!Number.isFinite(r.current) || r.current < 0 || r.current > req.maxCurrent)) return false;
       if (req.maxPower !== null && (!Number.isFinite(r.electricalPower) || r.electricalPower > req.maxPower)) return false;
       return true;
     });
@@ -1059,7 +1074,17 @@
     if (!candidates.length) {
       const maxThrust = stats.maxThrust;
       if (!Number.isFinite(maxThrust) || maxThrust < req.minThrust) reasons.push(`max measured thrust ${round(maxThrust,2)} N is below ${req.minThrust} N`);
-      else reasons.push('no measured operating point satisfies all entered limits');
+      else {
+        const thrustEligible = stats.rows.filter(r => Number.isFinite(r.thrustN) && r.thrustN >= req.minThrust);
+        const failures = [];
+        if (req.maxCurrent !== null) {
+          const currentEligible = thrustEligible.filter(r => Number.isFinite(r.current) && r.current >= 0 && r.current <= req.maxCurrent);
+          if (!currentEligible.length) failures.push(`no point with thrust >= ${req.minThrust} N also meets current <= ${req.maxCurrent} A`);
+          else if (req.maxPower !== null && !currentEligible.some(r => Number.isFinite(r.electricalPower) && r.electricalPower > 0 && r.electricalPower <= req.maxPower)) failures.push(`no point meets current <= ${req.maxCurrent} A AND power <= ${req.maxPower} W`);
+        }
+        if (req.maxPower !== null && !thrustEligible.some(r => Number.isFinite(r.electricalPower) && r.electricalPower > 0 && r.electricalPower <= req.maxPower)) failures.push(`no point with thrust >= ${req.minThrust} N also meets power <= ${req.maxPower} W`);
+        reasons.push(...(failures.length ? failures : ['no measured operating point satisfies all entered limits simultaneously']));
+      }
       return { test, stats, status:'fail', reasons, point:null };
     }
 
@@ -1099,12 +1124,13 @@
 
     const summary = el('selectionSummary');
     if (!feasible.length) {
-      summary.innerHTML = `<div class="eyebrow">SELECTION RESULT</div><h3>No feasible saved propeller</h3><p>None of the saved measured configurations satisfies the entered requirements. Change the limits or collect additional compatible propeller tests.</p>`;
+      const limits = [`thrust >= ${req.minThrust} N`, req.maxCurrent !== null ? `current <= ${req.maxCurrent} A` : null, req.maxPower !== null ? `power <= ${req.maxPower} W` : null, req.maxDiameter !== null ? `diameter <= ${req.maxDiameter} in` : null].filter(Boolean).join('; ');
+      summary.innerHTML = `<div class="eyebrow">SELECTION RESULT</div><h3>No feasible saved propeller</h3><p>No saved test meets all requirements: ${escapeHtml(limits)}. Review the individual failure reasons below. Saved propeller labels and dimensions must be independently verified.</p>`;
     } else {
       const best = feasible[0];
       const label = testDisplayName(best.test);
       const oneOnly = tests.length < 2;
-      summary.innerHTML = `<div class="eyebrow">${oneOnly ? 'FEASIBILITY CHECK' : 'RECOMMENDED TESTED PROPELLER'}</div><h3>${escapeHtml(label)}</h3><p>${oneOnly ? 'Only one saved test is available, so this is not yet a comparative recommendation. ' : ''}Lowest-power feasible recorded point: ${round(best.point.electricalPower,1)} W at ${Math.round(best.point.rpm).toLocaleString()} rpm, producing ${round(best.point.thrustN,2)} N. Thrust-per-watt: ${round(best.point.thrustPerWatt,4)} N/W.</p>`;
+      summary.innerHTML = `<div class="eyebrow">${oneOnly ? 'FEASIBILITY CHECK' : 'LOWEST-POWER SAVED CANDIDATE'}</div><h3>${escapeHtml(label)}</h3><p>${oneOnly ? 'Only one saved test is available; this is not a comparative recommendation. ' : ''}Lowest-power feasible recorded point: ${round(best.point.electricalPower,1)} W at ${Math.round(best.point.rpm).toLocaleString()} rpm, producing ${round(best.point.thrustN,2)} N. Thrust-per-watt: ${round(best.point.thrustPerWatt,4)} N/W. Verify the saved test identity, diameter and experimental conditions before using this result for engineering decisions.</p>`;
     }
 
     const list = el('selectionList');
