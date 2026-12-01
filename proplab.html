@@ -315,7 +315,7 @@
 
               <div class="pl-analysis-controls">
                 <label class="pl-check"><input id="filterTransients" type="checkbox" checked /> Exclude obvious shutdown/transient samples from analysis charts</label>
-                <small>PropLab only removes high-RPM samples with implausibly low power/current relative to the same run. Raw rows remain visible and are never deleted.</small>
+                <small>PropLab screens stationary and near-zero RPM (provisional cutoff: 1% of dataset maximum), plus high-RPM electrical collapse candidates. Raw rows remain visible and are never deleted.</small>
               </div>
 
               <div class="pl-table-wrap">
@@ -679,11 +679,19 @@
     return [...rows].sort((a,b) => a.rpm - b.rpm);
   }
 
+  // Provisional display-only near-zero speed screen: 1% of the imported maximum RPM.
+  // This is not a validated physical operating threshold; raw records remain intact.
+  function nearZeroRpmThreshold(rows) {
+    const speeds = rows.map(r => r.rpm).filter(v => Number.isFinite(v) && v > 0);
+    return speeds.length ? 0.01 * Math.max(...speeds) : 0;
+  }
+
   function classifyAnalysisRows(rows) {
     const finiteRpm = rows.map(r => r.rpm).filter(v => Number.isFinite(v) && v > 0);
     const finitePower = rows.map(r => r.electricalPower).filter(v => Number.isFinite(v) && v >= 0);
     const finiteCurrent = rows.map(r => r.current).filter(v => Number.isFinite(v) && v >= 0);
     const maxRpm = finiteRpm.length ? Math.max(...finiteRpm) : 0;
+    const nearZeroCutoff = nearZeroRpmThreshold(rows);
     const maxPower = finitePower.length ? Math.max(...finitePower) : 0;
     const maxCurrent = finiteCurrent.length ? Math.max(...finiteCurrent) : 0;
 
@@ -692,6 +700,8 @@
       let reason = '';
       if (!Number.isFinite(row.rpm) || row.rpm <= 0 || !Number.isFinite(row.thrustN)) {
         excluded = true; reason = 'Missing or non-positive RPM / missing thrust';
+      } else if (row.rpm < nearZeroCutoff) {
+        excluded = true; reason = 'Near-zero RPM (provisional 1% of dataset maximum; not a validated operating point)';
       } else if (row.qualityFlags?.some(f => f === 'Negative current' || f === 'Negative voltage')) {
         excluded = true; reason = 'Electrical sign anomaly - review source';
       } else if (!Number.isFinite(row.electricalPower) || row.electricalPower <= 0) {
@@ -724,12 +734,14 @@
   function getAnalysisState() {
     const classified = classifyAnalysisRows(currentRows);
     const filterOn = el('filterTransients') ? el('filterTransients').checked : true;
-    const analysisRows = filterOn ? classified.filter(r => !r._excluded) : classified.filter(r => Number.isFinite(r.rpm) && r.rpm > 0 && Number.isFinite(r.thrustN) && Number.isFinite(r.electricalPower) && r.electricalPower > 0 && !r.qualityFlags?.some(f => f === 'Negative current' || f === 'Negative voltage'));
+    const nearZeroCutoff = nearZeroRpmThreshold(currentRows);
+    const analysisRows = filterOn ? classified.filter(r => !r._excluded) : classified.filter(r => Number.isFinite(r.rpm) && r.rpm >= nearZeroCutoff && r.rpm > 0 && Number.isFinite(r.thrustN) && Number.isFinite(r.electricalPower) && r.electricalPower > 0 && !r.qualityFlags?.some(f => f === 'Negative current' || f === 'Negative voltage'));
     const excludedCount = classified.filter(r => r._excluded).length;
     const stationaryCount = classified.filter(r => !Number.isFinite(r.rpm) || r.rpm <= 0).length;
+    const nearZeroCount = classified.filter(r => Number.isFinite(r.rpm) && r.rpm > 0 && r.rpm < nearZeroCutoff).length;
     const anomalyCount = classified.filter(r => r.qualityFlags?.some(f => f === 'Negative current' || f === 'Negative voltage')).length;
     const transientCount = classified.filter(r => r._excluded && /collapse|shutdown\/transient/.test(r._excludeReason || '')).length;
-    return { classified, analysisRows, excludedCount, stationaryCount, anomalyCount, transientCount, filterOn };
+    return { classified, analysisRows, excludedCount, stationaryCount, nearZeroCount, nearZeroCutoff, anomalyCount, transientCount, filterOn };
   }
 
   function renderAnalysis() {
@@ -763,8 +775,8 @@
     el('mapThrust').textContent = currentSource.mappings.thrust || '—';
     el('analysisPoints').textContent = `${analysisRows.length} / ${rows.length}`;
     el('filterInfo').textContent = state.filterOn
-      ? `${state.excludedCount} not plotted: ${state.stationaryCount} zero/invalid RPM, ${state.anomalyCount} sign-flagged, ${state.transientCount} possible shutdown transients (categories may overlap)`
-      : `Filter off: ${analysisRows.length} eligible points plotted; stationary and invalid readings still excluded`;
+      ? `${state.excludedCount} not plotted: ${state.stationaryCount} zero/invalid RPM, ${state.nearZeroCount} near-zero RPM (< ${state.nearZeroCutoff.toFixed(1)}), ${state.anomalyCount} sign-flagged, ${state.transientCount} possible shutdown transients (categories may overlap)`
+      : `Filter off: ${analysisRows.length} eligible points plotted; near-zero RPM (< ${state.nearZeroCutoff.toFixed(1)}), stationary and invalid readings still excluded`;
     const enteredDiameter = num(el('diameter').value);
     const sheetDiameter = num(currentSource.reportedDiameter);
     const conflictingDiameter = enteredDiameter !== null && sheetDiameter !== null && Math.abs(enteredDiameter - sheetDiameter) > 0.05;
@@ -777,8 +789,8 @@
       state.excludedCount && state.filterOn ? 'warn' : 'ok',
       state.filterOn ? 'Transient-aware analysis' : 'Raw analysis mode',
       state.filterOn
-        ? `${state.excludedCount} obvious shutdown/transient candidate${state.excludedCount === 1 ? '' : 's'} excluded from charts; raw rows retained.`
-        : 'Only valid positive-RPM and positive-power rows enter charts; transient candidates are included.'
+        ? `${state.excludedCount} screened record${state.excludedCount === 1 ? '' : 's'} excluded from charts (including stationary/near-zero RPM and anomalies); raw rows retained.`
+        : 'Near-zero RPM and invalid electrical readings remain excluded; transient candidates are included.'
     );
 
     const tbody = el('dataTableBody');
