@@ -281,6 +281,7 @@
             <div class="pl-button-row">
               <button class="pl-btn primary" id="saveTest" type="button" disabled>Save Test in Browser</button>
               <button class="pl-btn secondary" id="exportCsv" type="button" disabled>Export Clean CSV</button>
+              <a class="pl-btn success" href="job-card-002.html" style="text-decoration:none;display:inline-flex;align-items:center;">Open JC-002 →</a>
               <button class="pl-btn danger" id="resetTest" type="button">Reset Current Test</button>
             </div>
 
@@ -367,7 +368,7 @@
               <div><strong>✓ Single-test analysis</strong><br />RCbenchmark import, field mapping, transient handling and performance plots.</div>
               <div><strong>✓ Multi-test comparison</strong><br />Saved PT records can be overlaid on common thrust/RPM and thrust/power graphs.</div>
               <div><strong>✓ UAV requirement filter</strong><br />Checks minimum thrust with optional current, power and diameter limits.</div>
-              <div><strong>Next: JC-002 integration</strong><br />Connect approved PropLab results to the AeroMRO maintenance workflow.</div>
+              <div><strong>JC-002 training link available</strong><br />Save a PropLab test, then open JC-002 and link it for simulated instructor review. Linking is not engineering approval.</div>
             </div>
           </div>
         </section>
@@ -900,6 +901,13 @@
       notes: el('operatorNotes').value.trim(),
       savedAt: new Date().toLocaleString(),
       source: currentSource,
+      screening: (() => {
+        const state = getAnalysisState();
+        const eligibleSourceRows = state.analysisRows.map(r => String(r.sourceRow));
+        return { version: 'proplab-screening-2026-12', filterEnabled: state.filterOn,
+          eligibleSourceRows, importedCount: currentRows.length,
+          eligibleCount: eligibleSourceRows.length, nearZeroRpmCutoff: state.nearZeroCutoff };
+      })(),
       rows: currentRows
     };
 
