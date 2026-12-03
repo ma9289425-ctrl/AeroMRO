@@ -422,6 +422,7 @@
 
 
 
+<script src="aeromro-storage.js?v=20261203-1"></script>
 <script>
 
 /* ==================================
@@ -807,7 +808,20 @@ const statsGrid =
     document.getElementById("statsGrid");
 
 
-currentRole.stats.forEach(stat => {
+const id=AeroStorage.currentId();
+const kinds=['jc001','jc002'];
+const viewerIds=AeroStorage.registry().filter(r=>r.role==='mechanic'||kinds.some(k=>AeroStorage.jobs(k,r.id))).map(r=>r.id);
+const own=kinds.map(k=>AeroStorage.jobs(k,id)||{status:'Assigned'});
+const all=viewerIds.flatMap(t=>kinds.map(k=>AeroStorage.jobs(k,t)||{status:'Assigned'}));
+const count=(records,statuses)=>records.filter(r=>statuses.includes(r.status)).length;
+const stat=(label,value,icon)=>({label,value,icon});
+const active=['Assigned','In Progress','Returned','Awaiting QA'];
+const liveStats={
+ mechanic:[stat('Assigned Jobs',own.length,'▤'),stat('In Progress',count(own,['In Progress','Returned']),'⚙'),stat('Awaiting QA',count(own,['Awaiting QA']),'◷'),stat('Closed Jobs',count(own,['Closed']),'✓')],
+ admin:[stat('Active Job Cards',count(all,active),'▤'),stat('Registered Trainees',viewerIds.length,'⚙'),stat('Pending Inspection',count(all,['Awaiting QA']),'◷'),stat('Closed Jobs',count(all,['Closed']),'✓')],
+ inspector:[stat('Pending Reviews',count(all,['Awaiting QA']),'🔍'),stat('Closed Jobs',count(all,['Closed']),'✓'),stat('Returned',count(all,['Returned']),'↩'),stat('Registered Trainees',viewerIds.length,'◎')]
+};
+(liveStats[userRole]||currentRole.stats).forEach(stat => {
 
     const item =
         document.createElement("article");
@@ -836,7 +850,7 @@ currentRole.stats.forEach(stat => {
         </strong>
 
         <span class="stat-subtext">
-            Demo training data
+            ${liveStats[userRole] ? "Local browser records" : "Demo training data"}
         </span>
 
     `;
@@ -935,7 +949,7 @@ const activities = [
 
     {
         icon: "⚙",
-        title: "PropLab PT-001 analysis available",
+        title: "PropLab saved-test workspace available",
         time: "Today",
         type: "normal"
     }

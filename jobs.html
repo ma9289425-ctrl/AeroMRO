@@ -93,18 +93,20 @@
   </div>
 </main>
 
+<script src="aeromro-storage.js?v=20261203-1"></script>
 <script>
 const userName = sessionStorage.getItem("aeromro_name");
 const userRole = sessionStorage.getItem("aeromro_role");
 const roleTitle = sessionStorage.getItem("aeromro_role_title");
 const mode = sessionStorage.getItem("aeromro_mode");
-const currentTrainingId = (sessionStorage.getItem("aeromro_id") || "UNASSIGNED").trim().toUpperCase();
+const currentTrainingId = AeroStorage.currentId() || "UNASSIGNED";
 
-if (!userName || !userRole) window.location.href = "login.html?mode=maintenance";
+if (!userName || !userRole || !AeroStorage.valid(currentTrainingId)) window.location.href = "login.html?mode=maintenance";
 if (mode === "training" || userRole === "student") {
   document.getElementById("jobsApp").innerHTML = `<div class="blocked-access"><h2>Maintenance Workspace Only</h2><p>Job cards are available to Admin / Planner, Mechanic / AME, and Inspector / QA roles.</p><div class="job-actions" style="justify-content:center;"><a class="job-open" href="dashboard.html">Return to Dashboard</a></div></div>`;
 }
 
+if (userName && AeroStorage.valid(currentTrainingId) && mode!=="training" && ["admin","mechanic","inspector"].includes(userRole)) {
 document.getElementById("headerUser").innerText = userName || "User";
 document.getElementById("headerRole").innerText = roleTitle || "Role";
 document.getElementById("headerAvatar").innerText = (userName || "U").charAt(0).toUpperCase();
@@ -127,12 +129,12 @@ function getCurrentTraineeId(){
   return select?.value || currentTrainingId;
 }
 function currentRecords(id){
-  return jobs.map(j=>({...j,state:safeRead(scopedKey(j.storageBase,id),j.fallback)}));
+  return jobs.map(j=>({...j,state:AeroStorage.jobs(j.storageBase,id)||j.fallback}));
 }
 function setupTrainees(){
   const select=document.getElementById("traineeSelect");
   const isViewer=["admin","inspector"].includes(userRole);
-  const list=registry();
+  const list=AeroStorage.registry().filter(r=>r.role==="mechanic" || ["jc001","jc002"].some(k=>AeroStorage.jobs(k,r.id)));
   if(!list.some(x=>x.id===currentTrainingId) && currentTrainingId!=="UNASSIGNED") list.push({id:currentTrainingId,name:userName,role:userRole,roleTitle});
   // Only show registered IDs; this keeps each trainee record separate.
   select.innerHTML="";
@@ -146,10 +148,11 @@ function setupTrainees(){
     if(!select.options.length){ const opt=document.createElement("option"); opt.value=currentTrainingId; opt.textContent=`${currentTrainingId} — ${userName}`; select.appendChild(opt); }
     select.disabled=select.options.length<=1;
   }
-  select.value=currentTrainingId;
+  if([...select.options].some(o=>o.value===currentTrainingId)) select.value=currentTrainingId;
   select.addEventListener("change",renderSelectedTrainee);
 }
 
+function esc(v){return String(v??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");}
 function renderSelectedTrainee(){
   const traineeId=getCurrentTraineeId();
   const records=currentRecords(traineeId);
@@ -163,7 +166,7 @@ function renderSelectedTrainee(){
     const extraValue=job.id==="JC-002"?(job.state.linkedTestId||"Not linked"):(job.state.evidenceName?"Added":"Not added"); const extraLabel=job.id==="JC-002"?"PropLab Test":"Evidence";
     const card=document.createElement("article"); card.className=`job-card ${job.className}`;
     const target=`?trainingId=${encodeURIComponent(traineeId)}`;
-    card.innerHTML=`<div class="job-card-top"><div><span class="job-code">${job.icon} ${job.id}</span><h3>${job.title}</h3><p>${job.description}</p></div><span class="status-badge ${statusClass(job.state.status)}">${String(job.state.status||"Assigned").toUpperCase()}</span></div><div class="meta-row"><div class="mini-meta"><span>Training ID</span><strong>${traineeId}</strong></div><div class="mini-meta"><span>System</span><strong>${job.system}</strong></div><div class="mini-meta"><span>${extraLabel}</span><strong>${extraValue}</strong></div></div><div class="progress-line"><span style="width:${percent}%"></span></div><div class="progress-copy"><span>${completed} / ${total} checklist steps</span><strong>${percent}%</strong></div><div class="job-actions"><a class="job-open" href="${job.href}${target}">${actionLabel(job.state.status)}</a></div>`;
+    card.innerHTML=`<div class="job-card-top"><div><span class="job-code">${job.icon} ${job.id}</span><h3>${job.title}</h3><p>${job.description}</p></div><span class="status-badge ${statusClass(job.state.status)}">${esc(String(job.state.status||"Assigned").toUpperCase())}</span></div><div class="meta-row"><div class="mini-meta"><span>Training ID</span><strong>${esc(traineeId)}</strong></div><div class="mini-meta"><span>System</span><strong>${job.system}</strong></div><div class="mini-meta"><span>${extraLabel}</span><strong>${esc(extraValue)}</strong></div></div><div class="progress-line"><span style="width:${percent}%"></span></div><div class="progress-copy"><span>${completed} / ${total} checklist steps</span><strong>${percent}%</strong></div><div class="job-actions"><a class="job-open" href="${job.href}${target}">${actionLabel(job.state.status)}</a></div>`;
     list.appendChild(card);
   });
   const progress=records.filter(j=>["In Progress","Returned"].includes(j.state.status)).length;
@@ -175,6 +178,7 @@ function renderSelectedTrainee(){
 }
 setupTrainees();
 renderSelectedTrainee();
+}
 </script>
 </body>
 </html>

@@ -231,21 +231,20 @@
   </div>
 </div>
 
+<script src="aeromro-storage.js?v=20261203-1"></script>
 <script>
-const LEGACY_STORAGE_KEY = "aeromro_jc001";
 
 const userName = sessionStorage.getItem("aeromro_name");
 const userRole = sessionStorage.getItem("aeromro_role");
 const roleTitle = sessionStorage.getItem("aeromro_role_title");
 const mode = sessionStorage.getItem("aeromro_mode");
 
-const currentTrainingId = (sessionStorage.getItem("aeromro_id") || "UNASSIGNED").trim().toUpperCase();
+const currentTrainingId = AeroStorage.currentId() || "UNASSIGNED";
 const targetParam = new URLSearchParams(window.location.search).get("trainingId");
-const targetTrainingId = (targetParam && ["admin","inspector"].includes(userRole))
+const targetTrainingId = (AeroStorage.valid(targetParam) && ["admin","inspector"].includes(userRole))
   ? targetParam.trim().toUpperCase()
   : currentTrainingId;
-function idToken(id){ return String(id || "UNASSIGNED").trim().toUpperCase().replace(/[^A-Z0-9_-]+/g,"_"); }
-function scopedKey(jobId, id){ return `aeromro_${jobId.toLowerCase()}_${idToken(id)}`; }
+function scopedKey(jobId,id){return AeroStorage.jobKey(jobId,id);}
 function registerCurrentIdentity(){
   try {
     const registry = JSON.parse(localStorage.getItem("aeromro_training_registry") || "[]");
@@ -255,11 +254,11 @@ function registerCurrentIdentity(){
     localStorage.setItem("aeromro_training_registry", JSON.stringify(registry));
   } catch {}
 }
-registerCurrentIdentity();
+if (AeroStorage.valid(currentTrainingId) && userName && userRole) registerCurrentIdentity();
 
 const STORAGE_KEY = scopedKey("jc001", targetTrainingId);
 
-if (!userName || !userRole) {
+if (!userName || !userRole || !AeroStorage.valid(currentTrainingId)) {
   window.location.href = "login.html?mode=maintenance";
 }
 
@@ -274,6 +273,9 @@ if (mode === "training" || userRole === "student") {
     </div>`;
 }
 
+if (!userName || !userRole || !AeroStorage.valid(currentTrainingId) || mode === "training" || !["mechanic","inspector","admin"].includes(userRole)) {
+  // Do not initialize or modify job data for blocked sessions.
+} else {
 document.getElementById("headerUser").innerText = userName || "User";
 document.getElementById("headerRole").innerText = roleTitle || "Role";
 document.getElementById("headerAvatar").innerText = (userName || "U").charAt(0).toUpperCase();
@@ -299,31 +301,18 @@ function defaultJob() {
   };
 }
 
-function loadJob() {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) return {...defaultJob(), ...JSON.parse(saved)};
-
-    // One-time migration so your existing JC-001 demo is not lost.
-    if (targetTrainingId === currentTrainingId) {
-      const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
-      if (legacy) {
-        const migrated = {...defaultJob(), ...JSON.parse(legacy), trainingId: targetTrainingId};
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
-        return migrated;
-      }
-    }
-    return defaultJob();
-  } catch {
-    return defaultJob();
-  }
+function loadJob(){
+  const record=AeroStorage.jobs("jc001",targetTrainingId);
+  return record ? {...defaultJob(),...record} : defaultJob();
 }
 
 function storeJob() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(job));
+    return true;
   } catch {
     alert("The browser could not save the job state. If you uploaded a large image, use a smaller image and try again.");
+    job=loadJob(); return false;
   }
 }
 
@@ -336,6 +325,8 @@ function addAudit(icon,title,meta) {
 }
 
 let job = loadJob();
+function canEdit(){return userRole==="mechanic" && targetTrainingId===currentTrainingId && ["Assigned","In Progress","Returned"].includes(job.status);}
+
 
 const stepChecks = [...document.querySelectorAll(".step-check")];
 const mechanicNotes = document.getElementById("mechanicNotes");
@@ -343,6 +334,7 @@ const evidenceInput = document.getElementById("evidenceInput");
 
 stepChecks.forEach((checkbox,index) => {
   checkbox.addEventListener("change", () => {
+    if(!canEdit())return;
     job.steps[index] = checkbox.checked;
     if (job.status === "Assigned" || job.status === "Returned") job.status = "In Progress";
     storeJob();
@@ -351,10 +343,11 @@ stepChecks.forEach((checkbox,index) => {
 });
 
 mechanicNotes.addEventListener("input", () => {
-  job.mechanicNotes = mechanicNotes.value;
+  if(canEdit()) job.mechanicNotes = mechanicNotes.value;
 });
 
 evidenceInput.addEventListener("change", event => {
+  if(!canEdit())return;
   const file = event.target.files[0];
   if (!file) return;
 
@@ -371,6 +364,7 @@ evidenceInput.addEventListener("change", event => {
   }
 
   compressImage(file, compressedData => {
+    if(!canEdit())return;
     job.evidenceName = file.name;
     job.evidenceData = compressedData;
     if (job.status === "Assigned" || job.status === "Returned") job.status = "In Progress";
@@ -415,7 +409,7 @@ function compressImage(file, callback) {
 }
 
 function saveProgress() {
-  if (userRole !== "mechanic") return;
+  if (!canEdit()) return;
 
   job.trainingId = targetTrainingId;
   job.traineeName = job.traineeName || userName;
@@ -425,13 +419,13 @@ function saveProgress() {
   if (job.status === "Assigned" || job.status === "Returned") job.status = "In Progress";
 
   addAudit("💾","Mechanic progress saved",userName);
-  storeJob();
+  if(!storeJob()){render();return;}
   render();
   alert("Progress saved in this browser.");
 }
 
 function submitForQA() {
-  if (userRole !== "mechanic") return;
+  if (!canEdit()) return;
 
   if (!job.steps.every(Boolean)) {
     alert("Complete all five checklist steps before submitting.");
@@ -455,13 +449,13 @@ function submitForQA() {
   job.qaAt = "";
 
   addAudit("✓","Job submitted for QA inspection",userName);
-  storeJob();
+  if(!storeJob()){render();return;}
   render();
   alert("JC-001 has been submitted for QA. Exit and sign in as Inspector / QA to review it.");
 }
 
 function approveJob() {
-  if (userRole !== "inspector" || job.status !== "Awaiting QA") {
+  if (userRole !== "inspector" || currentTrainingId===targetTrainingId || job.status !== "Awaiting QA") {
     alert("This job is not currently awaiting QA.");
     return;
   }
@@ -473,13 +467,13 @@ function approveJob() {
   job.status = "Closed";
 
   addAudit("✓","QA approved and closed JC-001",userName);
-  storeJob();
+  if(!storeJob()){render();return;}
   render();
   alert("JC-001 approved and closed in the training environment.");
 }
 
 function returnToMechanic() {
-  if (userRole !== "inspector" || job.status !== "Awaiting QA") {
+  if (userRole !== "inspector" || currentTrainingId===targetTrainingId || job.status !== "Awaiting QA") {
     alert("This job is not currently awaiting QA.");
     return;
   }
@@ -498,7 +492,7 @@ function returnToMechanic() {
   job.status = "Returned";
 
   addAudit("↩","QA returned JC-001 to the mechanic",userName);
-  storeJob();
+  if(!storeJob()){render();return;}
   render();
   alert("JC-001 returned to the mechanic with QA remarks.");
 }
@@ -573,7 +567,7 @@ function render() {
   const qaRemarks = document.getElementById("qaRemarks");
   qaRemarks.value = job.qaRemarks || "";
 
-  const qaEnabled = isInspector && targetTrainingId !== "UNASSIGNED" && job.status === "Awaiting QA";
+  const qaEnabled = isInspector && currentTrainingId!==targetTrainingId && targetTrainingId !== "UNASSIGNED" && job.status === "Awaiting QA";
   qaRemarks.disabled = !qaEnabled;
   document.getElementById("approveButton").disabled = !qaEnabled;
   document.getElementById("returnButton").disabled = !qaEnabled;
@@ -635,6 +629,8 @@ function closeTrainingInfo() {
 }
 
 render();
+Object.assign(window,{saveProgress,submitForQA,approveJob,returnToMechanic,resetDemo,openTrainingInfo,closeTrainingInfo});
+}
 </script>
 </body>
 </html>

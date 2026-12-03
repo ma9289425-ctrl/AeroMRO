@@ -229,22 +229,22 @@
   </div>
 </div>
 
+<script src="aeromro-storage.js?v=20261203-1"></script>
 <script>
 // Shared legacy records are intentionally not migrated into individual trainee records.
-const PROPLAB_STORAGE_KEY = "aeromro_proplab_tests";
+
 
 const userName = sessionStorage.getItem("aeromro_name");
 const userRole = sessionStorage.getItem("aeromro_role");
 const roleTitle = sessionStorage.getItem("aeromro_role_title");
 const mode = sessionStorage.getItem("aeromro_mode");
 
-const currentTrainingId = (sessionStorage.getItem("aeromro_id") || "UNASSIGNED").trim().toUpperCase();
+const currentTrainingId = AeroStorage.currentId() || "UNASSIGNED";
 const targetParam = new URLSearchParams(window.location.search).get("trainingId");
-const targetTrainingId = (targetParam && ["admin","inspector"].includes(userRole))
+const targetTrainingId = (AeroStorage.valid(targetParam) && ["admin","inspector"].includes(userRole))
   ? targetParam.trim().toUpperCase()
   : currentTrainingId;
-function idToken(id){ return String(id || "UNASSIGNED").trim().toUpperCase().replace(/[^A-Z0-9_-]+/g,"_"); }
-function scopedKey(jobId, id){ return `aeromro_${jobId.toLowerCase()}_${idToken(id)}`; }
+function scopedKey(jobId,id){return AeroStorage.jobKey(jobId,id);}
 function registerCurrentIdentity(){
   try {
     const registry = JSON.parse(localStorage.getItem("aeromro_training_registry") || "[]");
@@ -254,16 +254,19 @@ function registerCurrentIdentity(){
     localStorage.setItem("aeromro_training_registry", JSON.stringify(registry));
   } catch {}
 }
-registerCurrentIdentity();
+if (AeroStorage.valid(currentTrainingId) && userName && userRole) registerCurrentIdentity();
 
 const STORAGE_KEY = scopedKey("jc002", targetTrainingId);
 
-if (!userName || !userRole) window.location.href = "login.html?mode=maintenance";
+if (!userName || !userRole || !AeroStorage.valid(currentTrainingId)) window.location.href = "login.html?mode=maintenance";
 
 if (mode === "training" || userRole === "student") {
   document.getElementById("jobApp").innerHTML = `<div class="blocked-access"><h2>Maintenance Workspace Only</h2><p>JC-002 is available to Admin / Planner, Mechanic / AME, and Inspector / QA roles.</p><div class="action-row" style="justify-content:center;"><button class="job-primary" onclick="window.location.href='dashboard.html'">Return to Dashboard</button></div></div>`;
 }
 
+if (!userName || !userRole || !AeroStorage.valid(currentTrainingId) || mode === "training" || !["mechanic","inspector","admin"].includes(userRole)) {
+  // Do not initialize or modify job data for blocked sessions.
+} else {
 document.getElementById("headerUser").innerText = userName || "User";
 document.getElementById("headerRole").innerText = roleTitle || "Role";
 document.getElementById("headerAvatar").innerText = (userName || "U").charAt(0).toUpperCase();
@@ -272,7 +275,7 @@ if (document.getElementById("rolePill")) document.getElementById("rolePill").inn
 function defaultJob() {
   return {
     id:"JC-002", trainingId:targetTrainingId, traineeName:targetTrainingId === currentTrainingId ? userName : "", status:"Assigned", steps:Array(10).fill(false),
-    propellerId:"", diameter:"", pitch:"", motorSetup:"", batterySupply:"", linkedTestId:"",
+    propellerId:"", diameter:"", pitch:"", motorSetup:"", batterySupply:"", linkedTestId:"",linkedTestOwner:"",
     mechanicNotes:"", evidenceName:"", evidenceData:"", mechanicName:"", submittedAt:"",
     qaDecision:"", qaRemarks:"", qaName:"", qaAt:"",
     audit:[{icon:"⚙",title:"JC-002 created in the AeroMRO training environment",meta:"Initial demo state"}]
@@ -280,18 +283,13 @@ function defaultJob() {
 }
 
 function loadJob(){
-  try {
-    const saved=localStorage.getItem(STORAGE_KEY);
-    if(!saved) return defaultJob();
-    const record=JSON.parse(saved);
-    if(!record || record.trainingId!==targetTrainingId) return defaultJob();
-    return {...defaultJob(),...record};
-  } catch { return defaultJob(); }
+  const record=AeroStorage.jobs("jc002",targetTrainingId);
+  return record ? {...defaultJob(),...record} : defaultJob();
 }
-function storeJob(){try{localStorage.setItem(STORAGE_KEY,JSON.stringify(job));}catch{alert("The browser could not save JC-002. If evidence is large, use a smaller image and try again.");}}
+function storeJob(){try{localStorage.setItem(STORAGE_KEY,JSON.stringify(job));return true;}catch{alert("The browser could not save JC-002. If evidence is large, use a smaller image and try again.");job=loadJob();return false;}}
 function nowText(){return new Date().toLocaleString();}
 function addAudit(icon,title,meta){job.audit.unshift({icon,title,meta:`${meta} • ${nowText()}`});}
-function getPropLabTests(){try{return JSON.parse(localStorage.getItem(PROPLAB_STORAGE_KEY)||"[]");}catch{return [];}}
+function getPropLabTests(){return AeroStorage.tests(targetTrainingId);}
 function analysisRows(test){
   const rows=Array.isArray(test?.rows)?test.rows:[];
   const snapshot=test?.screening;
@@ -308,6 +306,8 @@ function fmt(v,d=2){return Number.isFinite(v)?Number(v).toFixed(d):"—";}
 function escapeHtml(value){return String(value||"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#039;");}
 
 let job=loadJob();
+function canEdit(){return userRole==="mechanic" && targetTrainingId===currentTrainingId && ["Assigned","In Progress","Returned"].includes(job.status);}
+
 const stepChecks=[...document.querySelectorAll(".step-check")];
 const mechanicNotes=document.getElementById("mechanicNotes");
 const evidenceInput=document.getElementById("evidenceInput");
@@ -319,9 +319,9 @@ const batterySupply=document.getElementById("batterySupply");
 const propTestSelect=document.getElementById("propTestSelect");
 
 if (stepChecks.length) {
-  stepChecks.forEach((checkbox,index)=>checkbox.addEventListener("change",()=>{job.steps[index]=checkbox.checked;if(["Assigned","Returned"].includes(job.status))job.status="In Progress";storeJob();render();}));
-  [propellerId,diameter,pitch,motorSetup,batterySupply].forEach(input=>input.addEventListener("input",()=>{syncFormToJob();if(["Assigned","Returned"].includes(job.status))job.status="In Progress";storeJob();renderSummaryOnly();}));
-  mechanicNotes.addEventListener("input",()=>{job.mechanicNotes=mechanicNotes.value;});
+  stepChecks.forEach((checkbox,index)=>checkbox.addEventListener("change",()=>{if(!canEdit())return;job.steps[index]=checkbox.checked;if(["Assigned","Returned"].includes(job.status))job.status="In Progress";storeJob();render();}));
+  [propellerId,diameter,pitch,motorSetup,batterySupply].forEach(input=>input.addEventListener("input",()=>{if(!canEdit())return;syncFormToJob();if(["Assigned","Returned"].includes(job.status))job.status="In Progress";storeJob();renderSummaryOnly();}));
+  mechanicNotes.addEventListener("input",()=>{if(canEdit())job.mechanicNotes=mechanicNotes.value;});
   propTestSelect.addEventListener("change",linkSelectedPropLabTest);
   evidenceInput.addEventListener("change",handleEvidence);
 }
@@ -336,20 +336,26 @@ function refreshPropLabTests(){
   const tests=getPropLabTests();
   propTestSelect.innerHTML='<option value="">No saved PropLab test selected</option>';
   tests.forEach(t=>{const opt=document.createElement("option");opt.value=t.id;const label=t.propId||[t.diameter,t.pitch].filter(Boolean).join(" × ")||"Unlabelled propeller";opt.textContent=`${t.id} — ${label}`;propTestSelect.appendChild(opt);});
-  propTestSelect.value=job.linkedTestId||"";
+  propTestSelect.value=job.linkedTestOwner===targetTrainingId?(job.linkedTestId||""):"";
   renderLinkedTest();
 }
 
 function linkSelectedPropLabTest(){
+  if(!canEdit())return;
   const selected=propTestSelect.value;
-  job.linkedTestId=selected;
+  if((selected!==job.linkedTestId || job.linkedTestOwner!==targetTrainingId) && job.linkedTestId){
+    if(!confirm("Changing the linked test clears its previous notes, supporting photo and checklist steps 7-10. Continue?")){propTestSelect.value=job.linkedTestId;return;}
+    job.mechanicNotes="";job.evidenceName="";job.evidenceData="";job.steps=job.steps.map((v,i)=>i>=6?false:v);
+  }
+  job.linkedTestId=selected;job.linkedTestOwner=selected?targetTrainingId:"";
   const test=getPropLabTests().find(t=>t.id===selected);
+  if(!test){job.propellerId="";job.diameter="";job.pitch="";job.motorSetup="";job.batterySupply="";}
   if(test){
-    if(test.propId) job.propellerId=test.propId;
-    if(test.diameter) job.diameter=String(test.diameter);
-    if(test.pitch) job.pitch=String(test.pitch);
-    if(test.motor) job.motorSetup=test.motor;
-    if(test.battery) job.batterySupply=test.battery;
+    job.propellerId=test.propId||"";
+    job.diameter=String(test.diameter||"");
+    job.pitch=String(test.pitch||"");
+    job.motorSetup=test.motor||"";
+    job.batterySupply=test.battery||"";
     addAudit("⚙",`PropLab test ${test.id} linked`,userName);
     if(["Assigned","Returned"].includes(job.status))job.status="In Progress";
   }
@@ -358,8 +364,8 @@ function linkSelectedPropLabTest(){
 
 function renderLinkedTest(){
   const box=document.getElementById("linkedTestSummary");
-  const test=getPropLabTests().find(t=>t.id===job.linkedTestId);
-  if(!test){box.classList.remove("active");box.innerHTML="";return;}
+  const test=job.linkedTestOwner===targetTrainingId?getPropLabTests().find(t=>t.id===job.linkedTestId):null;
+  if(!test){box.classList.toggle("active",Boolean(job.linkedTestId));box.textContent=job.linkedTestId?"Linked record unavailable for this Training ID. Re-import and save it under this ID, then relink before submission.":"";return;}
   const rows=analysisRows(test);
   const maxThrust=rows.length?Math.max(...rows.map(r=>num(r.thrustN)||0)):null;
   const maxRpm=rows.length?Math.max(...rows.map(r=>num(r.rpm)||0)):null;
@@ -375,10 +381,11 @@ function renderLinkedTest(){
 }
 
 function handleEvidence(event){
+  if(!canEdit())return;
   const file=event.target.files[0]; if(!file)return;
   if(!file.type.startsWith("image/")){alert("Please select an image file.");evidenceInput.value="";return;}
   if(file.size>5*1024*1024){alert("Please use an image smaller than 5 MB.");evidenceInput.value="";return;}
-  compressImage(file,data=>{job.evidenceName=file.name;job.evidenceData=data;if(["Assigned","Returned"].includes(job.status))job.status="In Progress";addAudit("📷","Propeller test evidence added",userName);storeJob();render();});
+  compressImage(file,data=>{if(!canEdit())return;job.evidenceName=file.name;job.evidenceData=data;if(["Assigned","Returned"].includes(job.status))job.status="In Progress";addAudit("📷","Propeller test evidence added",userName);storeJob();render();});
 }
 
 function compressImage(file,callback){
@@ -386,32 +393,34 @@ function compressImage(file,callback){
 }
 
 function saveProgress(){
-  if(userRole!=="mechanic")return;syncFormToJob();job.mechanicName=userName;if(["Assigned","Returned"].includes(job.status))job.status="In Progress";addAudit("💾","JC-002 progress saved",userName);storeJob();render();alert("JC-002 progress saved in this browser.");
+  if(!canEdit())return;syncFormToJob();job.mechanicName=userName;if(["Assigned","Returned"].includes(job.status))job.status="In Progress";addAudit("💾","JC-002 progress saved",userName);if(!storeJob()){render();return;}render();alert("JC-002 progress saved in this browser.");
 }
 
 function submitForQA(){
-  if(userRole!=="mechanic")return;syncFormToJob();
+  if(!canEdit())return;syncFormToJob();
   if(!job.steps.every(Boolean)){alert("Complete all 10 JC-002 checklist steps before submitting.");return;}
   if(!job.propellerId||!job.diameter||!job.pitch){alert("Record the propeller ID, diameter and pitch before submitting.");return;}
-  const linked=getPropLabTests().find(t=>t.id===job.linkedTestId);
+  const linked=job.linkedTestOwner===targetTrainingId?getPropLabTests().find(t=>t.id===job.linkedTestId):null;
   if(!linked){alert("Link the saved PropLab PT test created from this experiment before submitting.");return;}
   if(linked.screening?.version!=='proplab-screening-2026-12'||!analysisRows(linked).length){alert("This saved test lacks the updated PropLab screening evidence. Re-import the source and save it in the updated PropLab first.");return;}
   const sheetDiameter=Number(linked.source?.reportedDiameter);
   if(linked.source?.reportedDiameter && Number.isFinite(sheetDiameter) && Math.abs(Number(job.diameter)-sheetDiameter)>0.05){alert("The job-card diameter conflicts with the imported workbook metadata. Resolve and document the discrepancy before submission.");return;}
+  if(!linked.propId || !(Number(linked.diameter)>0) || !(Number(linked.pitch)>0) || job.propellerId!==linked.propId || Number(job.diameter)!==Number(linked.diameter) || Number(job.pitch)!==Number(linked.pitch) || job.motorSetup!==(linked.motor||"") || job.batterySupply!==(linked.battery||"")){alert("The linked test must have matching propeller and configuration metadata. Save a corrected new PropLab test and relink it.");return;}
   if(!job.evidenceData){alert("Add one supporting test evidence image before submitting.");return;}
   job.mechanicName=userName;job.status="Awaiting QA";job.submittedAt=nowText();job.qaDecision="";job.qaRemarks="";job.qaName="";job.qaAt="";
-  addAudit("✓",`JC-002 submitted for QA with ${job.linkedTestId}`,userName);storeJob();render();alert("JC-002 has been submitted for QA. Sign in as Inspector / QA to review it.");
+  addAudit("✓",`JC-002 submitted for QA with ${job.linkedTestId}`,userName);if(!storeJob()){render();return;}render();alert("JC-002 has been submitted for QA. Sign in as Inspector / QA to review it.");
 }
 
 function approveJob(){
-  if(userRole!=="inspector"||job.status!=="Awaiting QA"){alert("JC-002 is not currently awaiting QA.");return;}
-  job.qaRemarks=document.getElementById("qaRemarks").value.trim();job.qaDecision="Approved";job.qaName=userName;job.qaAt=nowText();job.status="Closed";addAudit("✓","QA approved and closed JC-002",userName);storeJob();render();alert("JC-002 approved and closed in the training environment.");
+  if(userRole!=="inspector"||currentTrainingId===targetTrainingId||job.status!=="Awaiting QA"){alert("JC-002 is not currently awaiting QA.");return;}
+  if(job.linkedTestOwner!==targetTrainingId || !getPropLabTests().some(t=>t.id===job.linkedTestId && analysisRows(t).length)){alert("The linked test is unavailable or legacy. Return JC-002 for relinking before approval.");return;}
+  job.qaRemarks=document.getElementById("qaRemarks").value.trim();job.qaDecision="Approved";job.qaName=userName;job.qaAt=nowText();job.status="Closed";addAudit("✓","QA approved and closed JC-002",userName);if(!storeJob()){render();return;}render();alert("JC-002 approved and closed in the training environment.");
 }
 
 function returnToMechanic(){
-  if(userRole!=="inspector"||job.status!=="Awaiting QA"){alert("JC-002 is not currently awaiting QA.");return;}
+  if(userRole!=="inspector"||currentTrainingId===targetTrainingId||job.status!=="Awaiting QA"){alert("JC-002 is not currently awaiting QA.");return;}
   const remarks=document.getElementById("qaRemarks").value.trim();if(!remarks){alert("Enter inspector remarks explaining why JC-002 is being returned.");return;}
-  job.qaRemarks=remarks;job.qaDecision="Returned";job.qaName=userName;job.qaAt=nowText();job.status="Returned";addAudit("↩","QA returned JC-002 to the mechanic",userName);storeJob();render();alert("JC-002 returned to the mechanic with QA remarks.");
+  job.qaRemarks=remarks;job.qaDecision="Returned";job.qaName=userName;job.qaAt=nowText();job.status="Returned";addAudit("↩","QA returned JC-002 to the mechanic",userName);if(!storeJob()){render();return;}render();alert("JC-002 returned to the mechanic with QA remarks.");
 }
 
 function resetDemo(){if(userRole!=="admin")return;if(!confirm("Reset JC-002 to its initial demo state?"))return;job=defaultJob();storeJob();render();}
@@ -444,7 +453,7 @@ function render(){
   if(job.evidenceData){document.getElementById("evidencePreview").classList.add("active");document.getElementById("evidenceImage").src=job.evidenceData;document.getElementById("evidenceCaption").innerText=`Evidence file: ${job.evidenceName}`;}else document.getElementById("evidencePreview").classList.remove("active");
 
   document.getElementById("qaPanel").classList.toggle("active",isInspector);
-  const qaRemarks=document.getElementById("qaRemarks");qaRemarks.value=job.qaRemarks||"";const qaEnabled=isInspector&&job.status==="Awaiting QA";qaRemarks.disabled=!qaEnabled;document.getElementById("approveButton").disabled=!qaEnabled;document.getElementById("returnButton").disabled=!qaEnabled;
+  const qaRemarks=document.getElementById("qaRemarks");qaRemarks.value=job.qaRemarks||"";const qaEnabled=isInspector&&currentTrainingId!==targetTrainingId&&job.status==="Awaiting QA";qaRemarks.disabled=!qaEnabled;document.getElementById("approveButton").disabled=!qaEnabled;document.getElementById("returnButton").disabled=!qaEnabled;
   document.getElementById("qaStatusText").innerText=qaEnabled?`JC-002 is awaiting QA. Review the configuration, linked ${job.linkedTestId||"PropLab test"}, analysis evidence and notes before deciding.`:`Current job status: ${job.status}. QA actions are available only after mechanic submission.`;
   document.getElementById("adminControls").style.display=isAdmin?"flex":"none";document.getElementById("submitButton").disabled=!mechanicCanEdit;
 
@@ -457,6 +466,8 @@ function openTrainingInfo(){document.getElementById("trainingModal").classList.a
 function closeTrainingInfo(){document.getElementById("trainingModal").classList.remove("active");}
 
 render();
+Object.assign(window,{saveProgress,submitForQA,approveJob,returnToMechanic,resetDemo,openTrainingInfo,closeTrainingInfo,refreshPropLabTests});
+}
 </script>
 </body>
 </html>

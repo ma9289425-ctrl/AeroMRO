@@ -143,7 +143,8 @@
 
 
 
-    <script>
+    <script src="aeromro-storage.js?v=20261203-1"></script>
+<script>
 
 
         const params =
@@ -384,9 +385,9 @@
 
             const normalizedTrainingId = trainingId.trim().toUpperCase();
 
-            if (normalizedTrainingId.length < 2) {
+            if (!AeroStorage.valid(normalizedTrainingId)) {
 
-                alert("Please enter a valid Training ID.");
+                alert("Use 2-64 letters, digits, hyphens or underscores for your Training ID.");
 
                 return;
 

@@ -434,9 +434,11 @@
 
   </main>
 
+<script src="aeromro-storage.js?v=20261203-1"></script>
 <script>
   const KGF_TO_N = 9.80665;
-  const STORAGE_KEY = 'aeromro_proplab_tests';
+  const trainingId = AeroStorage.currentId();
+  const STORAGE_KEY = AeroStorage.testKey(trainingId);
   let currentRows = [];
   let currentSource = { file: '', sheet: '', mappings: {}, notes: [] };
   let charts = {};
@@ -455,18 +457,17 @@
     const name = sessionStorage.getItem('aeromro_name') || 'Demo User';
     const role = sessionStorage.getItem('aeromro_role_title') || 'Aviation Trainee';
     el('userName').textContent = name;
-    el('userRole').textContent = role;
+    el('userRole').textContent = role + (trainingId ? ' | Training ID: '+trainingId : ' | Guest: sign in to save');
     el('userAvatar').textContent = name.charAt(0).toUpperCase();
   }
 
   function nextTestId() {
     const tests = getSavedTests();
-    return `PT-${String(tests.length + 1).padStart(3, '0')}`;
+    let n=1; while(tests.some(t=>t.id===`PT-${String(n).padStart(3,'0')}`)) n++; return `PT-${String(n).padStart(3,'0')}`;
   }
 
   function getSavedTests() {
-    try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); }
-    catch { return []; }
+    return AeroStorage.tests(trainingId);
   }
 
   function setStatus(id, state, title, detail) {
@@ -890,9 +891,11 @@
 
   function saveCurrentTest() {
     if (!currentRows.length) return;
+    if(!trainingId){alert('Sign in with a Training ID before saving. Export your current data first if needed.');return;}
     const tests = getSavedTests();
     const test = {
-      id: el('testId').value.trim() || nextTestId(),
+      id: el('testId').value.trim().toUpperCase() || nextTestId(),
+      trainingId,
       propId: el('propId').value.trim(),
       diameter: el('diameter').value.trim(),
       pitch: el('pitch').value.trim(),
@@ -912,16 +915,17 @@
     };
 
     const existingIndex = tests.findIndex(t => t.id === test.id);
-    if (existingIndex >= 0) tests[existingIndex] = test; else tests.push(test);
+    if (existingIndex >= 0) {alert('This Test ID already exists. Use a new ID to preserve linked job-card evidence.');return;}
+    tests.push(test);
 
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(tests));
-      renderHistory();
-      renderComparison();
-      alert(`${test.id} saved in this browser.`);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(tests.map(AeroStorage.pack)));
     } catch {
-      alert('Browser storage is full. Export the clean CSV and remove older saved tests.');
+      alert('Browser storage is full or unavailable. Export the clean CSV before leaving; older shared data has not been deleted.'); return;
     }
+    renderHistory();
+    renderComparison();
+    alert(`${test.id} saved in this browser.`);
   }
 
   function renderHistory() {
@@ -929,7 +933,7 @@
     const tests = getSavedTests().slice().reverse();
     list.innerHTML = '';
     if (!tests.length) {
-      list.innerHTML = '<div class="pl-empty" style="padding:16px 8px;"><strong>No saved tests</strong>Saved PropLab records will appear here.</div>';
+      list.innerHTML = '<div class="pl-empty" style="padding:16px 8px;"><strong>No saved tests</strong>Saved tests for this Training ID will appear here. Old shared records are retained but must be re-imported under the correct ID.</div>';
       return;
     }
     tests.slice(0, 6).forEach(t => {
@@ -944,7 +948,9 @@
 
   function savedAnalysisRows(test) {
     const rows = Array.isArray(test?.rows) ? test.rows : [];
-    return classifyAnalysisRows(rows).filter(r => !r._excluded && Number.isFinite(r.rpm) && Number.isFinite(r.thrustN));
+    if(test?.screening?.version!=='proplab-screening-2026-12' || !Array.isArray(test.screening.eligibleSourceRows))return [];
+    const ids=new Set(test.screening.eligibleSourceRows.map(String));
+    return rows.filter(r=>ids.has(String(r.sourceRow)));
   }
 
   function testDisplayName(test) {
@@ -1055,6 +1061,7 @@
       });
     });
 
+    if (!window.Chart) return;
     compareCharts.rpm = new Chart(el('compareThrustRpm'), { type:'scatter', data:{datasets:rpmDatasets}, options:compareChartOptions('RPM','Thrust (N)') });
     compareCharts.power = new Chart(el('compareThrustPower'), { type:'scatter', data:{datasets:powerDatasets}, options:compareChartOptions('Electrical Power (W)','Thrust (N)') });
   }
