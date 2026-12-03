@@ -230,7 +230,7 @@
 </div>
 
 <script>
-const LEGACY_STORAGE_KEY = "aeromro_jc002";
+// Shared legacy records are intentionally not migrated into individual trainee records.
 const PROPLAB_STORAGE_KEY = "aeromro_proplab_tests";
 
 const userName = sessionStorage.getItem("aeromro_name");
@@ -279,7 +279,15 @@ function defaultJob() {
   };
 }
 
-function loadJob(){try{const saved=localStorage.getItem(STORAGE_KEY);if(saved)return{...defaultJob(),...JSON.parse(saved)};if(targetTrainingId===currentTrainingId){const legacy=localStorage.getItem(LEGACY_STORAGE_KEY);if(legacy){const migrated={...defaultJob(),...JSON.parse(legacy),trainingId:targetTrainingId};localStorage.setItem(STORAGE_KEY,JSON.stringify(migrated));return migrated;}}return defaultJob();}catch{return defaultJob();}}
+function loadJob(){
+  try {
+    const saved=localStorage.getItem(STORAGE_KEY);
+    if(!saved) return defaultJob();
+    const record=JSON.parse(saved);
+    if(!record || record.trainingId!==targetTrainingId) return defaultJob();
+    return {...defaultJob(),...record};
+  } catch { return defaultJob(); }
+}
 function storeJob(){try{localStorage.setItem(STORAGE_KEY,JSON.stringify(job));}catch{alert("The browser could not save JC-002. If evidence is large, use a smaller image and try again.");}}
 function nowText(){return new Date().toLocaleString();}
 function addAudit(icon,title,meta){job.audit.unshift({icon,title,meta:`${meta} • ${nowText()}`});}
