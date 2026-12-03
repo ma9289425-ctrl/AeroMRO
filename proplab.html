@@ -434,7 +434,7 @@
 
   </main>
 
-<script src="aeromro-storage.js?v=20261203-1"></script>
+<script src="aeromro-storage.js?v=20261203-2"></script>
 <script>
   const KGF_TO_N = 9.80665;
   const trainingId = AeroStorage.currentId();
@@ -889,7 +889,11 @@
     makeScatter('chartPowerRpm', decimated.map(r => ({x:r.rpm,y:r.electricalPower})), 'RPM', 'Electrical Power (W)');
   }
 
-  function saveCurrentTest() {
+  let savingTest=false;
+  let storageReady=false;
+  async function saveCurrentTest() {
+    if(savingTest)return;
+    if(!storageReady){alert("Experimental storage is not ready. Export CSV and reload before saving.");return;}
     if (!currentRows.length) return;
     if(!trainingId){alert('Sign in with a Training ID before saving. Export your current data first if needed.');return;}
     const tests = getSavedTests();
@@ -916,13 +920,13 @@
 
     const existingIndex = tests.findIndex(t => t.id === test.id);
     if (existingIndex >= 0) {alert('This Test ID already exists. Use a new ID to preserve linked job-card evidence.');return;}
-    tests.push(test);
-
+    savingTest=true; el('saveTest').disabled=true;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(tests.map(AeroStorage.pack)));
-    } catch {
-      alert('Browser storage is full or unavailable. Export the clean CSV before leaving; older shared data has not been deleted.'); return;
-    }
+      await AeroStorage.saveTest(trainingId,test);
+    } catch(err) {
+      console.error(err);
+      alert('Test not saved: '+(err?.message||'Experimental storage unavailable')+'. Export the clean CSV before leaving. Existing records have not been deleted.'); return;
+    } finally {savingTest=false;el('saveTest').disabled=!currentRows.length;}
     renderHistory();
     renderComparison();
     alert(`${test.id} saved in this browser.`);
@@ -1249,9 +1253,11 @@
   el('clearSelection').addEventListener('click', clearSelection);
 
   loadUser();
-  renderHistory();
-  renderComparison();
-  el('testId').value = nextTestId();
+  (async()=>{
+    try {await AeroStorage.loadTests(trainingId);storageReady=true;}
+    catch(err){console.error(err);alert('Experimental storage could not be opened. Export CSV before leaving; existing local records are retained.');}
+    renderHistory();renderComparison();el('testId').value=nextTestId();
+  })();
   if (!window.XLSX) setStatus('statusLibrary', 'bad', 'Excel parser unavailable', 'Reload while connected to the internet.');
 </script>
 </body>

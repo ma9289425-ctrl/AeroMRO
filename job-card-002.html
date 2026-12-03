@@ -229,7 +229,7 @@
   </div>
 </div>
 
-<script src="aeromro-storage.js?v=20261203-1"></script>
+<script src="aeromro-storage.js?v=20261203-2"></script>
 <script>
 // Shared legacy records are intentionally not migrated into individual trainee records.
 
@@ -465,7 +465,9 @@ function renderAudit(){const list=document.getElementById("auditList");list.inne
 function openTrainingInfo(){document.getElementById("trainingModal").classList.add("active");}
 function closeTrainingInfo(){document.getElementById("trainingModal").classList.remove("active");}
 
-render();
+const app=document.getElementById('jobApp');
+app.inert=true;
+AeroStorage.loadTests(targetTrainingId).then(()=>{render();app.inert=false;}).catch(err=>{console.error(err);render();alert('Experimental storage could not be loaded. Reload before reviewing or submitting this job card.');});
 Object.assign(window,{saveProgress,submitForQA,approveJob,returnToMechanic,resetDemo,openTrainingInfo,closeTrainingInfo,refreshPropLabTests});
 }
 </script>
