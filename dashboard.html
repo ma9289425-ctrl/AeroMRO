@@ -105,22 +105,22 @@
                     TRAINING
                 </div>
 
-                <button class="sidebar-link">
+                <button class="sidebar-link" onclick="location.href='academy.html'">
                     <span>◉</span>
                     Aircraft Systems
                 </button>
 
-                <button class="sidebar-link">
+                <button class="sidebar-link" onclick="location.href='academy.html?module=fire'">
                     <span>⚠</span>
                     Troubleshooting
                 </button>
 
-                <button class="sidebar-link">
+                <button class="sidebar-link" onclick="location.href='ai-tutor.html'">
                     <span>✦</span>
                     AI Tutor
                 </button>
 
-                <button class="sidebar-link">
+                <button class="sidebar-link" onclick="location.href='academy.html#assessment'">
                     <span>◎</span>
                     Assessments
                 </button>
@@ -336,11 +336,11 @@
                             <div class="training-progress">
 
                                 <div class="progress-line">
-                                    <span style="width: 35%"></span>
+                                    <span id="academyProgress" style="width: 0%"></span>
                                 </div>
 
                                 <small>
-                                    Module preparation: 35%
+                                    Open lesson and knowledge check
                                 </small>
 
                             </div>
@@ -422,7 +422,8 @@
 
 
 
-<script src="aeromro-storage.js?v=20261203-1"></script>
+<script src="aeromro-storage.js?v=20261203-2"></script>
+<script src="academy-data.js?v=1"></script>
 <script>
 
 /* ==================================
@@ -816,7 +817,9 @@ const all=viewerIds.flatMap(t=>kinds.map(k=>AeroStorage.jobs(k,t)||{status:'Assi
 const count=(records,statuses)=>records.filter(r=>statuses.includes(r.status)).length;
 const stat=(label,value,icon)=>({label,value,icon});
 const active=['Assigned','In Progress','Returned','Awaiting QA'];
+const learning=Academy.stats(id);
 const liveStats={
+ student:[stat("Modules",learning.total,"◉"),stat("Completed",learning.completed,"✓"),stat("Average Best Score",learning.average===null?"—":learning.average+"%","★"),stat("Quiz Attempts",learning.attempts,"◎")],
  mechanic:[stat('Assigned Jobs',own.length,'▤'),stat('In Progress',count(own,['In Progress','Returned']),'⚙'),stat('Awaiting QA',count(own,['Awaiting QA']),'◷'),stat('Closed Jobs',count(own,['Closed']),'✓')],
  admin:[stat('Active Job Cards',count(all,active),'▤'),stat('Registered Trainees',viewerIds.length,'⚙'),stat('Pending Inspection',count(all,['Awaiting QA']),'◷'),stat('Closed Jobs',count(all,['Closed']),'✓')],
  inspector:[stat('Pending Reviews',count(all,['Awaiting QA']),'🔍'),stat('Closed Jobs',count(all,['Closed']),'✓'),stat('Returned',count(all,['Returned']),'↩'),stat('Registered Trainees',viewerIds.length,'◎')]
@@ -906,7 +909,8 @@ currentRole.actions.forEach(action => {
 
 
     item.onclick = () => {
-        if (action.target) {
+        const learningTargets={"Aircraft Systems":"academy.html","Technical Training":"academy.html","Troubleshooting":"academy.html?module=fire","AI Tutor":"ai-tutor.html","Assessments":"academy.html#assessment"};
+        if (learningTargets[action.title]) { location.href=learningTargets[action.title]; } else if (action.target) {
             window.location.href = action.target;
         } else {
             showDashboardModal(action.title);
@@ -942,7 +946,7 @@ const activities = [
 
     {
         icon: "🎓",
-        title: "ATA 29 Hydraulic training prepared",
+        title: "Training Academy lessons available",
         time: "Today",
         type: "training"
     },
@@ -1028,13 +1032,9 @@ function closeDashboardModal() {
 }
 
 
-function moduleComingSoon() {
-
-    showDashboardModal(
-        "Aircraft Hydraulic Power — ATA 29"
-    );
-
-}
+function moduleComingSoon() { location.href="academy.html?module=hyd"; }
+const hydProgress=Academy.read(AeroStorage.currentId()).hyd;
+document.getElementById("academyProgress").style.width=(hydProgress?.best||0)+"%";
 
 
 

@@ -462,7 +462,7 @@ function render(){
 }
 
 function renderAudit(){const list=document.getElementById("auditList");list.innerHTML="";(job.audit||[]).forEach(item=>{const row=document.createElement("div");row.className="audit-item";row.innerHTML=`<div class="audit-icon">${item.icon}</div><div><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.meta)}</span></div>`;list.appendChild(row);});}
-function openTrainingInfo(){document.getElementById("trainingModal").classList.add("active");}
+function openTrainingInfo(){location.href="academy.html?module=prop";}
 function closeTrainingInfo(){document.getElementById("trainingModal").classList.remove("active");}
 
 const app=document.getElementById('jobApp');
